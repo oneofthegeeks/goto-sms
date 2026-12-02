@@ -10,7 +10,8 @@ import { createHandlers } from '../src/server/handlers.js';
 import { MemoryStore } from '../src/store/memory.js';
 import type { GoToSmsStore } from '../src/store/types.js';
 import { startFakeGoTo, type FakeGoTo } from './helpers/fake-goto.js';
-import { connectedSms, recorder, silent } from './helpers/sms.js';
+import { createGoToSms } from '../src/client.js';
+import { connectedSms, FROM, PEER, recorder, silent } from './helpers/sms.js';
 
 const T = 'default'; // createGoToSms's default tenant
 const USER = 'user-1';
@@ -408,4 +409,70 @@ test('tokenUserId', () => {
     assert.equal(tokenUserId(jwtOf(payload)), null, payload);
   }
   for (const t of ['not-a-jwt', 'a.b.c', '', '..']) assert.equal(tokenUserId(t), null, t);
+});
+
+test('an empty userName or address counts as absent', async () => {
+  const fake = await fakeGoTo();
+  fake.me = { userName: '', emails: [{ value: '' }, { value: 'B@x.com' }] };
+  const store = new MemoryStore();
+  let seen: GoToLogin | undefined;
+  const sms = await start(fake, {
+    store,
+    allowLogin: (login) => {
+      seen = login;
+      return true;
+    },
+  });
+  await connect(sms);
+  assert.deepEqual(seen, { userId: USER, email: null, emails: ['b@x.com'] });
+});
+
+test('C34 nothing but the identity lookup is asked of GoTo before the hook settles', async () => {
+  const fake = await fakeGoTo(USER);
+  const store = await storeWithLogin(fake);
+  await store.set(T, 'inbound:mode', 'polling');
+  fake.inbound.push({
+    id: 'm1',
+    from: PEER,
+    to: FROM,
+    body: 'hi',
+    timestamp: new Date().toISOString(),
+  });
+  fake.requests.length = 0;
+  let release!: () => void;
+  const slow = new Promise<void>((resolve) => (release = resolve));
+  const sms = createGoToSms({
+    store,
+    encryptionKey: 'test-key',
+    publicUrl: 'https://app.example',
+    env: {},
+    logger: silent,
+    authBaseUrl: fake.url,
+    apiBaseUrl: fake.url,
+    pollIntervalMs: 20,
+    clientId: 'cid',
+    clientSecret: 'csecret',
+    fromNumber: FROM,
+    allowLogin: async () => {
+      await slow;
+      return true;
+    },
+  });
+  cleanups.push(async () => {
+    release(); // never leave startup waiting on the hook
+    await sms.close();
+  });
+  await new Promise((r) => setTimeout(r, 200));
+  assert.deepEqual(
+    [...new Set(fake.requests.map((r) => r.path))],
+    ['/identity/v1/Users/me'],
+    'only the lookup before the hook settles',
+  );
+  release();
+  await sms.ready;
+  await new Promise((r) => setTimeout(r, 200));
+  assert.ok(
+    fake.requests.some((r) => r.path.startsWith('/messaging/')),
+    'polling starts after',
+  );
 });

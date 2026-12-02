@@ -237,7 +237,7 @@ export class GoToAuth {
         access = this.openToken(tokens.access);
       } catch (err) {
         if (!(err instanceof NotConfiguredError)) throw err;
-        return; // sealed with another key: no one can use it, and it may be readable again
+        return; // sealed with another key: this process can't read it (it may be readable again), so keep it
       }
       if (await this.gate.allows(access, { lookup: this.fresh(tokens) })) return;
       // compareAndSet, then delete (as consumeState does): the store has no compare-and-delete.

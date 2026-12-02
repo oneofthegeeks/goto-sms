@@ -91,10 +91,11 @@ export class LoginGate {
       });
       if (!res.ok) throw new GoToApiError(res.status, '');
       const me = asObject(JSON.parse(await res.text()));
-      const email = typeof me?.userName === 'string' ? me.userName.toLowerCase() : null;
+      const email =
+        typeof me?.userName === 'string' && me.userName !== '' ? me.userName.toLowerCase() : null;
       const others = Array.isArray(me?.emails) ? (me.emails as unknown[]) : [];
       const all = [email, ...others.map((e) => asObject(e)?.value)]
-        .filter((v) => typeof v === 'string')
+        .filter((v): v is string => typeof v === 'string' && v !== '')
         .map((v) => v.toLowerCase());
       return { email, emails: [...new Set(all)] };
     } catch (err) {
