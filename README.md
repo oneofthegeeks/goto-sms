@@ -17,15 +17,15 @@ texts, storage and troubleshooting.
 
 ## Repo layout
 
-| Path                      | What                                                                                          |
-| ------------------------- | --------------------------------------------------------------------------------------------- |
-| `packages/node/`          | The Node/TypeScript package.                                                                  |
-| `setup-ui/`               | The shared static setup page, built once and embedded into each language package.             |
-| `contract/http.md`        | The language-neutral HTTP contract the setup page calls.                                      |
-| `contract/conformance.md` | The required behaviours (C1-C23, calls C26-C31), each mapped to its Node test.                |
-| `examples/express-app/`   | A runnable Express demo with a Dockerfile (it logs inbound message bodies; it is an example). |
-| `e2e/`                    | Playwright browser test of the setup page against a fake GoTo.                                |
-| `docs/superpowers/specs/` | The design spec.                                                                              |
+| Path                      | What                                                                                               |
+| ------------------------- | -------------------------------------------------------------------------------------------------- |
+| `packages/node/`          | The Node/TypeScript package.                                                                       |
+| `setup-ui/`               | The shared static setup page, built once and embedded into each language package.                  |
+| `contract/http.md`        | The language-neutral HTTP contract the setup page calls.                                           |
+| `contract/conformance.md` | The required behaviours (C1-C23, calls C26-C31, login hook C32-C37), each mapped to its Node test. |
+| `examples/express-app/`   | A runnable Express demo with a Dockerfile (it logs inbound message bodies; it is an example).      |
+| `e2e/`                    | Playwright browser test of the setup page against a fake GoTo.                                     |
+| `docs/superpowers/specs/` | The design spec.                                                                                   |
 
 Other languages (Python next) are meant to reuse the setup page, the HTTP contract and the
 conformance checklist.

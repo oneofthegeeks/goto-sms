@@ -62,12 +62,14 @@ export interface FakeGoTo {
    * valid: access tokens the API accepts (clear() it to force a 401).
    * refresh: the refresh token the token endpoint accepts (and returns on code exchange).
    * codes: authorization code → required redirect_uri ('' = any).
+   * sub: when set, issued access tokens are JWTs with this user id (else opaque, as before).
    */
   tokens: {
     valid: Set<string>;
     refresh: string;
     rotateOnRefresh: boolean;
     codes: Map<string, string>;
+    sub?: string;
   };
   /** The next request matching method + path prefix gets `status` (+ body) instead. */
   failNext(method: string, pathPrefix: string, status: number, body?: unknown): void;
@@ -129,6 +131,9 @@ export interface FakeGoTo {
 }
 
 const token = () => randomBytes(16).toString('hex');
+const b64url = (v: unknown) => Buffer.from(JSON.stringify(v)).toString('base64url');
+/** An access token shaped like GoTo's: a JWT whose `sub` is the user id. Not really signed. */
+const jwt = (sub: string) => `${b64url({ alg: 'RS256' })}.${b64url({ sub, jti: token() })}.sig`;
 
 export async function startFakeGoTo(
   opts: { clientId?: string; clientSecret?: string; port?: number } = {},
@@ -191,7 +196,7 @@ export async function startFakeGoTo(
       if (form.has('client_secret')) return { status: 400, body: { error: 'invalid_request' } };
 
       const issue = (refresh?: string) => {
-        const access = token();
+        const access = fake.tokens.sub === undefined ? token() : jwt(fake.tokens.sub);
         fake.tokens.valid.add(access);
         return {
           status: 200,

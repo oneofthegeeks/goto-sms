@@ -18,6 +18,7 @@ import { DEFAULT_REPLIES, type KeywordReplies } from './inbound/keywords.js';
 import { Poller } from './inbound/poller.js';
 import { InboundProcessor } from './inbound/processor.js';
 import { MessageLog } from './log.js';
+import { LoginGate, type AllowLogin } from './login-gate.js';
 import { GoToAuth } from './oauth.js';
 import { OptOuts } from './optouts.js';
 import { resolveEncryptionKey, SecretBox } from './secrets.js';
@@ -64,6 +65,14 @@ export interface GoToSmsOptions {
   store?: GoToSmsStore;
   tenant?: string;
   authorize?: Authorize;
+  /**
+   * Which GoTo accounts this app may use: asked before a new login or GOTO_REFRESH_TOKEN seed
+   * is stored, and about the stored login at startup (removed when refused). Only `true`
+   * allows; a throw refuses too, so catch your own transient errors. Decide by `userId`: the
+   * addresses can be missing, and usually are at startup. To match one, check `emails`:
+   * `email` alone can be null while `emails` isn't empty.
+   */
+  allowLogin?: AllowLogin;
   allowUnauthenticatedSetup?: boolean;
   /** Where the setup page's "← Back to …" link goes: an http(s) URL or a relative path. */
   backUrl?: string;
@@ -112,6 +121,7 @@ export interface ResolvedOptions {
   redirectUri?: string;
   dataDir?: string;
   authorize?: Authorize;
+  allowLogin?: AllowLogin;
   allowUnauthenticatedSetup: boolean;
   /** The setup page's back link, when backUrl is set. */
   back?: { url: string; label: string };
@@ -200,7 +210,10 @@ export interface GoToSms {
   router(): Router;
   /** Only `POST /inbound/:secret`, for hosts that serve the setup page elsewhere or not at all. */
   webhookRouter(): Router;
-  /** Resolves after key resolution, the process lock, replayPending and poller (and call watcher) start. */
+  /**
+   * Resolves after key resolution, the process lock, the stored-login check (with `allowLogin`,
+   * it waits for the hook), replayPending and poller (and call watcher) start.
+   */
   ready: Promise<void>;
   close(): Promise<void>;
   /** Internal, for the package's own handlers; may change in any release. Throws until `ready`. */
@@ -296,6 +309,10 @@ function callPollInterval(ms: number | undefined): number {
 }
 
 export function createGoToSms(o: GoToSmsOptions = {}): GoToSms {
+  // Anything else (null, false) would silently turn the check off.
+  if (o.allowLogin !== undefined && typeof o.allowLogin !== 'function') {
+    throw new TypeError('goto-sms: allowLogin must be a function');
+  }
   const env = o.env ?? process.env;
   const now = o.now ?? Date.now;
   const logger = o.logger === false ? silentLogger : (o.logger ?? consoleLogger());
@@ -313,6 +330,7 @@ export function createGoToSms(o: GoToSmsOptions = {}): GoToSms {
     mountPath,
     ...(dataDir !== undefined ? { dataDir } : {}),
     ...(o.authorize ? { authorize: o.authorize } : {}),
+    ...(o.allowLogin ? { allowLogin: o.allowLogin } : {}),
     allowUnauthenticatedSetup: o.allowUnauthenticatedSetup ?? false,
     ...(backUrl ? { back: { url: backUrl, label: configValue(o.backLabel) ?? 'the app' } } : {}),
     ...(loginUrl ? { loginUrl } : {}),
@@ -380,6 +398,9 @@ export function createGoToSms(o: GoToSmsOptions = {}): GoToSms {
   };
 
   const lockOwner = randomUUID();
+  /** What close() stops and releases: set before the lock is claimed, so also after a failed start. */
+  let started: Core | undefined;
+  /** What `sms.core` exposes: set only once the stored login has been checked. */
   let core: Core | undefined;
   let closed = false;
   let lockTimer: ReturnType<typeof setInterval> | undefined;
@@ -449,6 +470,16 @@ export function createGoToSms(o: GoToSmsOptions = {}): GoToSms {
       redirectUri: options.redirectUri ?? '',
       now,
       logger,
+      ...(options.allowLogin
+        ? {
+            gate: new LoginGate({
+              allow: options.allowLogin,
+              fetch: options.fetch,
+              apiBaseUrl: options.apiBaseUrl,
+              logger,
+            }),
+          }
+        : {}),
     });
     const http = createGoToHttp({
       apiBaseUrl: options.apiBaseUrl,
@@ -536,9 +567,12 @@ export function createGoToSms(o: GoToSmsOptions = {}): GoToSms {
       webhookUrl: (secret) =>
         publicUrl ? `${publicUrl}${mountPath}/inbound/${secret}` : undefined,
     };
-    core = c;
+    started = c;
 
     await claimLock(c);
+    // Before anything uses the stored login.
+    await auth.checkStoredLogin();
+    core = c;
     // Finish anything persisted but not processed (a crash mid-STOP) before taking new texts.
     await c.processor.replayPending();
     if (closed) return c;
@@ -665,7 +699,7 @@ export function createGoToSms(o: GoToSmsOptions = {}): GoToSms {
       await ready.catch(() => {});
       if (lockTimer) clearInterval(lockTimer);
       lockTimer = undefined;
-      const c = core;
+      const c = started;
       if (!c) return;
       c.poller.stop();
       c.calls?.stop();

@@ -55,16 +55,16 @@ implements exactly this. The Node reference is `packages/node/src/server/handler
 
 Every JSON error is `{ "error": "<code>", "message": "<human text>" }`.
 
-| Status | `error`                                                                                                               | When                                                   |
-| ------ | --------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
-| 400    | `invalid_input`, `invalid_number`, `invalid_inbound`, `not_configured`, `login_expired`, `bad_state`, `no_public_url` | the request can't be done as asked                     |
-| 403    | `forbidden`, `cross_origin`                                                                                           | see Authentication                                     |
-| 404    | `not_found`                                                                                                           | unknown route                                          |
-| 409    | `locked`                                                                                                              | a field set by options/env was given a non-empty value |
-| 413    | `too_large`                                                                                                           | the body is over 100 kB                                |
-| 502    | `goto_api`                                                                                                            | GoTo answered with an error (body below)               |
-| 503    | `temporary`                                                                                                           | GoTo timed out or the network failed                   |
-| 500    | `internal`                                                                                                            | anything else; the message is generic                  |
+| Status | `error`                                                                                                                                | When                                                   |
+| ------ | -------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| 400    | `invalid_input`, `invalid_number`, `invalid_inbound`, `not_configured`, `login_expired`, `login_refused`, `bad_state`, `no_public_url` | the request can't be done as asked                     |
+| 403    | `forbidden`, `cross_origin`                                                                                                            | see Authentication                                     |
+| 404    | `not_found`                                                                                                                            | unknown route                                          |
+| 409    | `locked`                                                                                                                               | a field set by options/env was given a non-empty value |
+| 413    | `too_large`                                                                                                                            | the body is over 100 kB                                |
+| 502    | `goto_api`                                                                                                                             | GoTo answered with an error (body below)               |
+| 503    | `temporary`                                                                                                                            | GoTo timed out or the network failed                   |
+| 500    | `internal`                                                                                                                             | anything else; the message is generic                  |
 
 A `goto_api` error carries GoTo's answer verbatim (truncated to 500 characters), so the page can
 show, for example, a missing-scope 403:
@@ -198,6 +198,44 @@ one reads correctly in the other.
   when `watching` is true, the error's `message` when there is an `error` (with a "Sign in again"
   button for `calls_scope`, which starts `POST /api/connect` over the live login), else `Starting…`.
 
+## Login hook
+
+A host may pass a hook that says which GoTo accounts the app may use (Node: `allowLogin`; there
+is no route and no stored setting for it). It receives `{ userId, email, emails }`: `userId` is
+the `sub` of the access token, only when that is a non-empty string (else null); `email` and
+`emails` come from GoTo's `GET /identity/v1/Users/me` (`userName`, then each `emails[].value`;
+strings only, empty ones left out, lower-cased, no repeats, `email` first), and are null and
+empty when GoTo's answer can't be had (a failure, a timeout of 10 s, an odd shape) or isn't asked
+for. The hook is still called then.
+
+- **Where it runs.** Exactly three places, each before anything is stored:
+  1. `GET /callback`, after GoTo's code is exchanged and before the tokens are saved. Refused: the
+     `login_refused` redirect below; nothing is written, and an existing login and its
+     `login_expired` flag are left alone.
+  2. The `GOTO_REFRESH_TOKEN` seed exchange, before the result is committed. Refused with no
+     stored login: nothing is stored and the call fails `login_expired` ("The GOTO_REFRESH_TOKEN
+     account isn't allowed for this app"), on later calls too, without asking GoTo again. Refused
+     with a stored login: that login is kept and used, the seed is recorded as tried, and a
+     warning is logged.
+  3. Startup, once, for the stored login (made before the hook existed or changed). Refused: the
+     stored tokens and the `login_expired` flag are deleted and one warning is logged. An access
+     token that can't be opened (sealed with another key) is left alone and the hook isn't called.
+     An access token that has expired still names its user, so then the hook gets `userId` only
+     (no identity request, `email` null, `emails` empty); a fresh one also gets the addresses.
+     A login that another process writes meanwhile is judged on its own; after 3 refusals whose
+     removal lost to such a write, startup fails with a temporary error and nothing is deleted.
+     Nothing uses the stored login before the check is done, or after it fails.
+- **Never on a refresh.** Renewing an access token doesn't call the hook.
+- **Fail closed.** Only a literal `true` (awaited if it returns a promise) allows. A throw, a
+  rejection or any other value refuses. That holds at startup too: a hook that throws there
+  removes the stored login, so hosts catch their own transient errors.
+- **Matching an address.** Check `emails`, not `email` alone: `email` can be null while `emails`
+  isn't empty. An address-only blocklist lets accounts through when the lookup fails or isn't made.
+- **No hook, no change.** Without one there is no identity request and no new log line.
+- **Privacy.** The user id, the addresses and the tokens never appear in a log line at info level
+  or above, in the status payload or in a redirect. A failing hook is logged at debug by the
+  error's name only (its text may hold an address).
+
 ## When startup failed
 
 The routes still answer, so the admin can see why on the page. `authorize` and the same-origin
@@ -255,6 +293,8 @@ A package exposes two mountable routers:
   - GoTo sent `error` → `./?error=goto_login` (GoTo's text is never echoed; the page explains the
     two usual causes: the redirect URI isn't registered on the client, or a scope isn't enabled);
   - missing `code`/`state`, or an unknown, reused or expired state → `./?error=bad_state`;
+  - the host's login hook refused the account → `./?error=login_refused` (the redirect names
+    no account: no user id, no address; the page explains it);
   - any other failure → `./?error=<code>` (for example `login_expired` when GoTo refuses the code).
 
 ### `POST /api/disconnect`
