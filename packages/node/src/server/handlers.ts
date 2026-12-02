@@ -48,6 +48,7 @@ const BAD_REQUEST = new Set([
   'invalid_inbound',
   'not_configured',
   'login_expired',
+  'login_refused',
   'bad_state',
   'no_public_url',
 ]);

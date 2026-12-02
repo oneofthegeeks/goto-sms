@@ -16,6 +16,7 @@ export type {
 } from './client.js';
 export type { StatusPayload, IncomingError, CallsStatus } from './server/status.js';
 // Types that public signatures reference, so hosts can name them.
+export type { AllowLogin, GoToLogin } from './login-gate.js';
 export type { ConfigField, Source } from './config.js';
 export type { OptOutSource } from './optouts.js';
 export type { KeywordReplies } from './inbound/keywords.js';

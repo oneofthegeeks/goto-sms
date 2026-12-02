@@ -4,11 +4,13 @@ import {
   GoToApiError,
   GoToSmsError,
   LoginExpiredError,
+  LoginRefusedError,
   NotConfiguredError,
   TemporaryError,
 } from './errors.js';
 import { errorName } from './http.js';
 import type { ConfigResolver } from './config.js';
+import type { LoginGate } from './login-gate.js';
 import type { SecretBox } from './secrets.js';
 import type { GoToSmsStore, Json } from './store/types.js';
 import type { FetchLike, Logger } from './types.js';
@@ -22,6 +24,7 @@ const STATE_PREFIX = 'state:';
 const STATE_FORMAT = /^[A-Za-z0-9_-]{43}$/;
 const SEED_REFUSED =
   'GoTo refused GOTO_REFRESH_TOKEN; set a new one or connect from the setup page';
+const SEED_NOT_ALLOWED = "The GOTO_REFRESH_TOKEN account isn't allowed for this app";
 const NOT_CONNECTED = 'Not connected to GoTo — open the setup page and click Connect';
 
 type RefreshSource = 'login' | 'seeded-from-env';
@@ -86,15 +89,17 @@ export class GoToAuth {
   private readonly now: () => number;
   private readonly logger: Logger;
   private readonly timeoutMs: number;
+  private readonly gate: LoginGate | undefined;
   /** The in-flight refresh/seed; every concurrent caller awaits this same promise. */
   private inFlight: Promise<string> | undefined;
   /**
-   * Hashes of env seeds GoTo refused while no tokens were stored. In memory on purpose
+   * Hashes of env seeds GoTo (or the gate) refused while no tokens were stored, with the
+   * message to fail with. In memory on purpose
    * (ruling R12): env only changes on restart, so this fails fast for the rest of the
    * process, while a restart with a different seed is tried normally. The cost is one
    * token call per process start while a bad seed stays configured.
    */
-  private readonly refusedSeeds = new Set<string>();
+  private readonly refusedSeeds = new Map<string, string>();
 
   constructor(o: {
     store: GoToSmsStore;
@@ -108,6 +113,8 @@ export class GoToAuth {
     logger: Logger;
     /** Token-call timeout; default 10 000 ms. */
     timeoutMs?: number;
+    /** The host's allowLogin hook; without one every login is allowed. */
+    gate?: LoginGate;
   }) {
     this.store = o.store;
     this.tenant = o.tenant;
@@ -119,6 +126,7 @@ export class GoToAuth {
     this.now = o.now;
     this.logger = o.logger;
     this.timeoutMs = o.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.gate = o.gate;
   }
 
   /** Returns the GoTo authorize URL and saves its state for the callback. */
@@ -157,6 +165,7 @@ export class GoToAuth {
         tokenEndpoint: true,
       });
     }
+    if (this.gate && !(await this.gate.allows(t.access_token))) throw new LoginRefusedError();
     // A plain set: a fresh login replaces whatever was there. An in-flight refresh will
     // lose its compareAndSet and pick these tokens up instead.
     await this.store.set(
@@ -181,7 +190,8 @@ export class GoToAuth {
     }
     if (!tokens) {
       if (!seed || !seedHash) throw new NotConfiguredError(NOT_CONNECTED);
-      if (this.refusedSeeds.has(seedHash)) throw new LoginExpiredError(SEED_REFUSED);
+      const refused = this.refusedSeeds.get(seedHash);
+      if (refused !== undefined) throw new LoginExpiredError(refused);
       return this.exclusive(() => this.seedFlight(seed, seedHash));
     }
     if (await this.loginExpired()) throw new LoginExpiredError();
@@ -207,6 +217,35 @@ export class GoToAuth {
     await this.credentials();
     if (await this.loginExpired()) throw new LoginExpiredError();
     return this.exclusive(() => this.refreshFlight(true));
+  }
+
+  /**
+   * Removes the stored login if the gate refuses its account. Run at startup, for a login
+   * stored before the hook existed or changed. An expired access token still names the user
+   * but can't be used to look up the email, so then the hook gets the user id only.
+   */
+  async checkStoredLogin(): Promise<void> {
+    if (!this.gate) return;
+    // Until one look at `tokens` settles it: a login written meanwhile is judged on its own.
+    for (;;) {
+      // The raw value, so the compare below also matches a record with fields we don't know.
+      const stored = await this.store.get(this.tenant, 'tokens');
+      const tokens = asTokenRecord(stored);
+      if (!tokens) return;
+      let access: string;
+      try {
+        access = this.openToken(tokens.access);
+      } catch (err) {
+        if (!(err instanceof NotConfiguredError)) throw err;
+        return; // sealed with another key: no one can use it, and it may be readable again
+      }
+      if (await this.gate.allows(access, { lookup: this.fresh(tokens) })) return;
+      // compareAndSet, then delete (as consumeState does): the store has no compare-and-delete.
+      if (await this.store.compareAndSet(this.tenant, 'tokens', stored, null)) break;
+    }
+    await this.store.delete(this.tenant, 'tokens');
+    await this.store.delete(this.tenant, 'login_expired');
+    this.logger.warn('goto-sms: removed the stored GoTo login: the hook refused this account');
   }
 
   async disconnect(): Promise<void> {
@@ -292,20 +331,10 @@ export class GoToAuth {
       t = await this.tokenRequest({ grant_type: 'refresh_token', refresh_token: seed }, creds);
     } catch (err) {
       if (!(err instanceof LoginExpiredError)) throw err;
-      // A refused seed never sets login_expired (ruling R12): it says nothing about
-      // the login we already hold, if any.
-      if (!prev) {
-        this.refusedSeeds.add(seedHash);
-        throw new LoginExpiredError(SEED_REFUSED);
-      }
-      // Record the seed as tried on the existing tokens, so this same bad seed isn't
-      // retried on every call, then keep serving the existing login.
-      await this.commit(prev, { ...prev, seedHash });
-      this.logger.warn(
-        'GOTO_REFRESH_TOKEN changed but GoTo refused it; keeping the existing login',
-      );
-      if (await this.loginExpired()) throw new LoginExpiredError();
-      return this.refreshFlight(false);
+      return this.seedRefused(prev, seedHash, SEED_REFUSED, 'GoTo refused it');
+    }
+    if (this.gate && !(await this.gate.allows(t.access_token))) {
+      return this.seedRefused(prev, seedHash, SEED_NOT_ALLOWED, "its account isn't allowed");
     }
     const next = this.record(
       t,
@@ -317,6 +346,28 @@ export class GoToAuth {
     await this.store.delete(this.tenant, 'login_expired');
     this.logger.debug('goto-sms: seeded GoTo login from GOTO_REFRESH_TOKEN');
     return t.access_token;
+  }
+
+  /**
+   * A refused seed never sets login_expired (ruling R12): it says nothing about the login we
+   * already hold (`prev`), if any. Without one this throws `message`, now and on later calls.
+   */
+  private async seedRefused(
+    prev: TokenRecord | undefined,
+    seedHash: string,
+    message: string,
+    why: string,
+  ): Promise<string> {
+    if (!prev) {
+      this.refusedSeeds.set(seedHash, message);
+      throw new LoginExpiredError(message);
+    }
+    // Record the seed as tried on the existing tokens, so this same bad seed isn't
+    // retried on every call, then keep serving the existing login.
+    await this.commit(prev, { ...prev, seedHash });
+    this.logger.warn(`GOTO_REFRESH_TOKEN changed but ${why}; keeping the existing login`);
+    if (await this.loginExpired()) throw new LoginExpiredError();
+    return this.refreshFlight(false);
   }
 
   /**

@@ -18,6 +18,7 @@ import { DEFAULT_REPLIES, type KeywordReplies } from './inbound/keywords.js';
 import { Poller } from './inbound/poller.js';
 import { InboundProcessor } from './inbound/processor.js';
 import { MessageLog } from './log.js';
+import { LoginGate, type AllowLogin } from './login-gate.js';
 import { GoToAuth } from './oauth.js';
 import { OptOuts } from './optouts.js';
 import { resolveEncryptionKey, SecretBox } from './secrets.js';
@@ -64,6 +65,12 @@ export interface GoToSmsOptions {
   store?: GoToSmsStore;
   tenant?: string;
   authorize?: Authorize;
+  /**
+   * Which GoTo accounts this app may use: asked before a new login or GOTO_REFRESH_TOKEN seed
+   * is stored, and about the stored login at startup (removed when refused). Only `true`
+   * allows. Decide by `userId`: `email` can be missing, and is usually missing at startup.
+   */
+  allowLogin?: AllowLogin;
   allowUnauthenticatedSetup?: boolean;
   /** Where the setup page's "← Back to …" link goes: an http(s) URL or a relative path. */
   backUrl?: string;
@@ -112,6 +119,7 @@ export interface ResolvedOptions {
   redirectUri?: string;
   dataDir?: string;
   authorize?: Authorize;
+  allowLogin?: AllowLogin;
   allowUnauthenticatedSetup: boolean;
   /** The setup page's back link, when backUrl is set. */
   back?: { url: string; label: string };
@@ -313,6 +321,7 @@ export function createGoToSms(o: GoToSmsOptions = {}): GoToSms {
     mountPath,
     ...(dataDir !== undefined ? { dataDir } : {}),
     ...(o.authorize ? { authorize: o.authorize } : {}),
+    ...(o.allowLogin ? { allowLogin: o.allowLogin } : {}),
     allowUnauthenticatedSetup: o.allowUnauthenticatedSetup ?? false,
     ...(backUrl ? { back: { url: backUrl, label: configValue(o.backLabel) ?? 'the app' } } : {}),
     ...(loginUrl ? { loginUrl } : {}),
@@ -449,6 +458,16 @@ export function createGoToSms(o: GoToSmsOptions = {}): GoToSms {
       redirectUri: options.redirectUri ?? '',
       now,
       logger,
+      ...(options.allowLogin
+        ? {
+            gate: new LoginGate({
+              allow: options.allowLogin,
+              fetch: options.fetch,
+              apiBaseUrl: options.apiBaseUrl,
+              logger,
+            }),
+          }
+        : {}),
     });
     const http = createGoToHttp({
       apiBaseUrl: options.apiBaseUrl,
@@ -539,6 +558,8 @@ export function createGoToSms(o: GoToSmsOptions = {}): GoToSms {
     core = c;
 
     await claimLock(c);
+    // Before anything uses the stored login.
+    await auth.checkStoredLogin();
     // Finish anything persisted but not processed (a crash mid-STOP) before taking new texts.
     await c.processor.replayPending();
     if (closed) return c;

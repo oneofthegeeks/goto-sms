@@ -66,3 +66,10 @@ export class DecryptError extends GoToSmsError {
     super(message, 'decrypt_failed');
   }
 }
+
+/** The host's `allowLogin` hook refused the GoTo account; nothing was stored. */
+export class LoginRefusedError extends GoToSmsError {
+  constructor(message = "This GoTo account isn't allowed for this app") {
+    super(message, 'login_refused');
+  }
+}
