@@ -101,6 +101,12 @@ const sms = createGoToSms({
 - **Decide by user id; email can be missing, and is usually missing at startup.** At startup the
   stored login's access token has often expired, and then no lookup is made at all. A hook that
   refuses whenever the email isn't the one it expects would remove a good login.
+- **To match an address, check `emails`, not `email` alone**: `email` can be null while `emails`
+  isn't empty. An address-only blocklist still lets a blocked account through whenever the lookup
+  fails or isn't made.
+- **A hook that throws at startup removes the stored login**, and someone has to connect again: a
+  throw or rejection is a refusal, the same as `false`. If your hook can fail for a moment (a
+  database or network call), catch that yourself and return the answer you want.
 - It runs in three places, each before anything is stored: when someone connects on the setup page
   (a refusal shows "This GoTo account isn't allowed for this app" and stores nothing; an existing
   login is left alone); when a `GOTO_REFRESH_TOKEN` seed is first used (a refusal stores nothing
@@ -111,7 +117,10 @@ const sms = createGoToSms({
 - **The hook is not called on refresh.** Renewing an access token doesn't ask again, so a change
   to the hook takes effect at the next start.
 - **The hook has no timeout, so keep it quick.** Startup waits for it when a login is stored; a
-  hook that never settles blocks startup, and with it every send and receive.
+  hook that never settles blocks startup, and with it every send and receive. `sms.core` is not
+  available until the check is done. If the stored login keeps changing while it is checked (three
+  times in a row; another process is using the store), startup fails with a `TemporaryError` and
+  nothing is removed.
 - The user id and addresses are never written to logs at info level or above, to the status payload
   or to the redirect. A hook that throws is logged at debug by the error's name only.
 - Without `allowLogin` there is no identity request and nothing changes.

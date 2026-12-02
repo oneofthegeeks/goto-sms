@@ -71,7 +71,8 @@ export class LoginGate {
     const found: Emails =
       o.lookup === false ? { email: null, emails: [] } : await this.emails(accessToken);
     try {
-      const answer: unknown = await this.allow({ userId: tokenUserId(accessToken), ...found });
+      const { allow } = this; // detached, so the hook never gets this gate as its `this`
+      const answer: unknown = await allow({ userId: tokenUserId(accessToken), ...found });
       return answer === true;
     } catch (err) {
       // By name only: the message may hold the email.

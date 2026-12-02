@@ -3,14 +3,18 @@ import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
-import type { GoToSmsOptions } from '../src/client.js';
-import { GoToSmsError, LoginExpiredError, LoginRefusedError } from '../src/errors.js';
+import { createGoToSms, type GoToSmsOptions } from '../src/client.js';
+import {
+  GoToSmsError,
+  LoginExpiredError,
+  LoginRefusedError,
+  TemporaryError,
+} from '../src/errors.js';
 import { LoginGate, tokenUserId, type AllowLogin, type GoToLogin } from '../src/login-gate.js';
 import { createHandlers } from '../src/server/handlers.js';
 import { MemoryStore } from '../src/store/memory.js';
-import type { GoToSmsStore } from '../src/store/types.js';
+import type { GoToSmsStore, Json } from '../src/store/types.js';
 import { startFakeGoTo, type FakeGoTo } from './helpers/fake-goto.js';
-import { createGoToSms } from '../src/client.js';
 import { connectedSms, FROM, PEER, recorder, silent } from './helpers/sms.js';
 
 const T = 'default'; // createGoToSms's default tenant
@@ -28,7 +32,7 @@ async function fakeGoTo(sub = USER): Promise<FakeGoTo> {
   const fake = await startFakeGoTo();
   cleanups.push(() => fake.close());
   fake.tokens.sub = sub;
-  fake.me = { userName: 'Someone@Example.com', emails: [{ value: 'b@x.com' }] };
+  fake.me = { userName: 'Someone@Example.com', emails: [{ value: 'b@example.org' }] };
   return fake;
 }
 
@@ -67,6 +71,32 @@ async function storeWithLogin(fake: FakeGoTo, now?: () => number): Promise<Memor
   await connect(sms);
   await sms.close();
   return store;
+}
+
+/** Waits for `ok`, failing after 5 s. */
+async function until(what: string, ok: () => boolean): Promise<void> {
+  const deadline = Date.now() + 5000;
+  while (!ok()) {
+    assert.ok(Date.now() < deadline, `timed out waiting for ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
+/** createGoToSms without awaiting `ready`, for tests of startup itself. */
+function starting(fake: FakeGoTo, o: GoToSmsOptions) {
+  const sms = createGoToSms({
+    encryptionKey: 'test-key',
+    publicUrl: 'https://app.example',
+    env: {},
+    logger: silent,
+    authBaseUrl: fake.url,
+    apiBaseUrl: fake.url,
+    clientId: 'cid',
+    clientSecret: 'csecret',
+    ...o,
+  });
+  cleanups.push(() => sms.close());
+  return sms;
 }
 
 const jwtOf = (payload: string) =>
@@ -176,7 +206,7 @@ test('C34 a stored login the hook refuses is removed at start', async () => {
     },
   });
   cleanups.push(() => sms.close());
-  assert.deepEqual(seen, { userId: BLOCKED, email: EMAIL, emails: [EMAIL, 'b@x.com'] });
+  assert.deepEqual(seen, { userId: BLOCKED, email: EMAIL, emails: [EMAIL, 'b@example.org'] });
   assert.equal(await store.get(T, 'tokens'), undefined);
   assert.deepEqual(await store.list(T, 'tokens'), []);
   assert.equal(await store.get(T, 'login_expired'), undefined);
@@ -347,7 +377,7 @@ test('the hook gets lower-cased deduped emails', async () => {
   const fake = await fakeGoTo();
   fake.me = {
     userName: 'Someone@Example.com',
-    emails: [{ value: 'someone@example.com' }, { value: 'b@x.com' }, {}, null],
+    emails: [{ value: 'someone@example.com' }, { value: 'b@example.org' }, {}, null],
   };
   const store = new MemoryStore();
   let seen: GoToLogin | undefined;
@@ -362,7 +392,7 @@ test('the hook gets lower-cased deduped emails', async () => {
   assert.deepEqual(seen, {
     userId: USER,
     email: 'someone@example.com',
-    emails: ['someone@example.com', 'b@x.com'],
+    emails: ['someone@example.com', 'b@example.org'],
   });
   // Asked with the login's own new token.
   const req = fake.requests.find((r) => r.path === '/identity/v1/Users/me')!;
@@ -413,7 +443,7 @@ test('tokenUserId', () => {
 
 test('an empty userName or address counts as absent', async () => {
   const fake = await fakeGoTo();
-  fake.me = { userName: '', emails: [{ value: '' }, { value: 'B@x.com' }] };
+  fake.me = { userName: '', emails: [{ value: '' }, { value: 'B@Example.org' }] };
   const store = new MemoryStore();
   let seen: GoToLogin | undefined;
   const sms = await start(fake, {
@@ -424,7 +454,7 @@ test('an empty userName or address counts as absent', async () => {
     },
   });
   await connect(sms);
-  assert.deepEqual(seen, { userId: USER, email: null, emails: ['b@x.com'] });
+  assert.deepEqual(seen, { userId: USER, email: null, emails: ['b@example.org'] });
 });
 
 test('C34 nothing but the identity lookup is asked of GoTo before the hook settles', async () => {
@@ -441,28 +471,20 @@ test('C34 nothing but the identity lookup is asked of GoTo before the hook settl
   fake.requests.length = 0;
   let release!: () => void;
   const slow = new Promise<void>((resolve) => (release = resolve));
-  const sms = createGoToSms({
+  let asked = false;
+  const sms = starting(fake, {
     store,
-    encryptionKey: 'test-key',
-    publicUrl: 'https://app.example',
-    env: {},
-    logger: silent,
-    authBaseUrl: fake.url,
-    apiBaseUrl: fake.url,
     pollIntervalMs: 20,
-    clientId: 'cid',
-    clientSecret: 'csecret',
     fromNumber: FROM,
     allowLogin: async () => {
+      asked = true;
       await slow;
       return true;
     },
   });
-  cleanups.push(async () => {
-    release(); // never leave startup waiting on the hook
-    await sms.close();
-  });
-  await new Promise((r) => setTimeout(r, 200));
+  cleanups.push(async () => release()); // never leave startup waiting on the hook
+  await until('the hook', () => asked);
+  await new Promise((r) => setTimeout(r, 100)); // time for several polls, had polling started
   assert.deepEqual(
     [...new Set(fake.requests.map((r) => r.path))],
     ['/identity/v1/Users/me'],
@@ -470,9 +492,104 @@ test('C34 nothing but the identity lookup is asked of GoTo before the hook settl
   );
   release();
   await sms.ready;
-  await new Promise((r) => setTimeout(r, 200));
-  assert.ok(
+  await until('polling to start', () =>
     fake.requests.some((r) => r.path.startsWith('/messaging/')),
-    'polling starts after',
   );
+});
+
+test('sms.core is not available until the stored login is judged', async () => {
+  const fake = await fakeGoTo(USER);
+  const store = await storeWithLogin(fake);
+  let release!: () => void;
+  const slow = new Promise<void>((resolve) => (release = resolve));
+  let asked = false;
+  const sms = starting(fake, {
+    store,
+    allowLogin: async () => {
+      asked = true;
+      await slow;
+      return true;
+    },
+  });
+  cleanups.push(async () => release());
+  await until('the hook', () => asked);
+  assert.throws(() => sms.core, isCode('not_ready'));
+  release();
+  await sms.ready;
+  assert.equal(await sms.core.auth.getAccessToken(), await accessOf(sms, store));
+});
+
+test('a failed login check leaves sms.core unavailable and close() releases the lock', async () => {
+  const fake = await fakeGoTo(USER);
+  const store = await storeWithLogin(fake);
+  const get = store.get.bind(store);
+  store.get = async (tenant, key) => {
+    if (key === 'tokens') throw new Error('disk error');
+    return get(tenant, key);
+  };
+  const sms = starting(fake, { store, allowLogin: () => true });
+  await assert.rejects(sms.ready, /disk error/);
+  assert.throws(() => sms.core, isCode('not_ready'));
+  assert.notEqual(await get(T, 'process-lock'), undefined, 'the lock was claimed');
+  await sms.close();
+  assert.equal(await get(T, 'process-lock'), undefined);
+});
+
+test('the login check gives up after three lost compares and startup fails', async () => {
+  const fake = await fakeGoTo(BLOCKED);
+  const store = await storeWithLogin(fake);
+  const before = await store.get(T, 'tokens');
+  const compareAndSet = store.compareAndSet.bind(store);
+  store.compareAndSet = async (
+    tenant: string,
+    key: string,
+    expected: Json | undefined,
+    next: Json,
+  ) => (key === 'tokens' ? false : compareAndSet(tenant, key, expected, next));
+  let asked = 0;
+  const sms = starting(fake, {
+    store,
+    allowLogin: () => {
+      // Past the cap the hook allows, so a missing cap fails the test instead of hanging it.
+      return ++asked > 10;
+    },
+  });
+  const gaveUp = (err: unknown) => {
+    assert.ok(err instanceof TemporaryError);
+    assert.equal(err.message, 'The stored GoTo login kept changing while it was being checked');
+    return true;
+  };
+  await assert.rejects(sms.ready, gaveUp);
+  assert.equal(asked, 3);
+  assert.deepEqual(await store.get(T, 'tokens'), before);
+  assert.throws(() => sms.core, isCode('not_ready'));
+  const calls = fake.requests.length;
+  await assert.rejects(sms.send(PEER, 'hi'), gaveUp);
+  assert.equal(fake.requests.length, calls, 'the login is not used');
+});
+
+test('allowLogin that is not a function throws', () => {
+  for (const bad of [null, false, true, '', 0, {}]) {
+    assert.throws(
+      () => createGoToSms({ store: new MemoryStore(), logger: false, allowLogin: bad as never }),
+      { name: 'TypeError', message: 'goto-sms: allowLogin must be a function' },
+      JSON.stringify(bad),
+    );
+  }
+});
+
+test('the hook is called without a `this`', async () => {
+  const fake = await fakeGoTo();
+  let self: unknown = 'not called';
+  const gate = new LoginGate({
+    allow: function (this: unknown) {
+      self = this;
+      return true;
+    },
+    fetch: (url, init) => fetch(url, init),
+    apiBaseUrl: fake.url,
+    logger: silent,
+  });
+  await gate.allows('opaque', { lookup: false });
+  assert.equal(self, undefined);
 });

@@ -19,12 +19,14 @@ const STATE_TTL_MS = 10 * 60_000;
 const REUSE_MARGIN_MS = 60_000; // refresh once the access token is within 60 s of expiry
 const DEFAULT_TIMEOUT_MS = 10_000;
 const DEFAULT_EXPIRES_IN_S = 3600;
+const MAX_LOGIN_CHECKS = 3;
 const STATE_PREFIX = 'state:';
 // 32 random bytes as base64url, unpadded.
 const STATE_FORMAT = /^[A-Za-z0-9_-]{43}$/;
 const SEED_REFUSED =
   'GoTo refused GOTO_REFRESH_TOKEN; set a new one or connect from the setup page';
 const SEED_NOT_ALLOWED = "The GOTO_REFRESH_TOKEN account isn't allowed for this app";
+const LOGIN_KEPT_CHANGING = 'The stored GoTo login kept changing while it was being checked';
 const NOT_CONNECTED = 'Not connected to GoTo — open the setup page and click Connect';
 
 type RefreshSource = 'login' | 'seeded-from-env';
@@ -226,8 +228,8 @@ export class GoToAuth {
    */
   async checkStoredLogin(): Promise<void> {
     if (!this.gate) return;
-    // Until one look at `tokens` settles it: a login written meanwhile is judged on its own.
-    for (;;) {
+    // A login written while the last one was judged is judged on its own, up to a limit.
+    for (let check = 0; check < MAX_LOGIN_CHECKS; check++) {
       // The raw value, so the compare below also matches a record with fields we don't know.
       const stored = await this.store.get(this.tenant, 'tokens');
       const tokens = asTokenRecord(stored);
@@ -237,15 +239,20 @@ export class GoToAuth {
         access = this.openToken(tokens.access);
       } catch (err) {
         if (!(err instanceof NotConfiguredError)) throw err;
-        return; // sealed with another key: this process can't read it (it may be readable again), so keep it
+        // Sealed with another key: this process can't read it (it may be readable again), so keep it.
+        return;
       }
       if (await this.gate.allows(access, { lookup: this.fresh(tokens) })) return;
       // compareAndSet, then delete (as consumeState does): the store has no compare-and-delete.
-      if (await this.store.compareAndSet(this.tenant, 'tokens', stored, null)) break;
+      if (await this.store.compareAndSet(this.tenant, 'tokens', stored, null)) {
+        await this.store.delete(this.tenant, 'tokens');
+        await this.store.delete(this.tenant, 'login_expired');
+        this.logger.warn('goto-sms: removed the stored GoTo login: the hook refused this account');
+        return;
+      }
     }
-    await this.store.delete(this.tenant, 'tokens');
-    await this.store.delete(this.tenant, 'login_expired');
-    this.logger.warn('goto-sms: removed the stored GoTo login: the hook refused this account');
+    // Startup fails: the stored login was never shown to be allowed, so it must not be used.
+    throw new TemporaryError(LOGIN_KEPT_CHANGING);
   }
 
   async disconnect(): Promise<void> {

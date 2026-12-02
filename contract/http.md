@@ -222,9 +222,15 @@ for. The hook is still called then.
      token that can't be opened (sealed with another key) is left alone and the hook isn't called.
      An access token that has expired still names its user, so then the hook gets `userId` only
      (no identity request, `email` null, `emails` empty); a fresh one also gets the addresses.
+     A login that another process writes meanwhile is judged on its own; after 3 refusals whose
+     removal lost to such a write, startup fails with a temporary error and nothing is deleted.
+     Nothing uses the stored login before the check is done, or after it fails.
 - **Never on a refresh.** Renewing an access token doesn't call the hook.
 - **Fail closed.** Only a literal `true` (awaited if it returns a promise) allows. A throw, a
-  rejection or any other value refuses.
+  rejection or any other value refuses. That holds at startup too: a hook that throws there
+  removes the stored login, so hosts catch their own transient errors.
+- **Matching an address.** Check `emails`, not `email` alone: `email` can be null while `emails`
+  isn't empty. An address-only blocklist lets accounts through when the lookup fails or isn't made.
 - **No hook, no change.** Without one there is no identity request and no new log line.
 - **Privacy.** The user id, the addresses and the tokens never appear in a log line at info level
   or above, in the status payload or in a redirect. A failing hook is logged at debug by the

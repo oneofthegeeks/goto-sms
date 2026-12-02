@@ -65,6 +65,10 @@ Also covered, without a number: the hook is not called on a refresh (`the hook i
 refresh`); the addresses are lower-cased, empty ones dropped and repeats removed (`the hook gets
 lower-cased deduped emails`, `an empty userName or address counts as absent`); identity failures
 leave the address unknown and still call the hook (`identity failures leave the email unknown and
-still call the hook`); `tokenUserId` accepts only a non-empty string `sub` (`tokenUserId`); a login written while the stored one is judged is judged on its own (`a login written while the stored one is judged is judged on its own`).
+still call the hook`); `tokenUserId` accepts only a non-empty string `sub` (`tokenUserId`); a login written while the stored one is judged is judged on its own (`a login written while the stored one is judged is judged on its own`), up
+to a limit (`the login check gives up after three lost compares and startup fails`); nothing can
+use the login before it is judged (`sms.core is not available until the stored login is judged`,
+`a failed login check leaves sms.core unavailable and close() releases the lock`); and a hook that
+isn't a function is rejected (`allowLogin that is not a function throws`).
 
 The `/api/*` request and response shapes the setup page relies on are in [`http.md`](http.md).
