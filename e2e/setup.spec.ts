@@ -361,3 +361,15 @@ test('calls: the summary shows Watching, the scope fix when GoTo refuses, and Si
     await context.close();
   }
 });
+
+test('a refused login explains itself', async ({ page }) => {
+  const consoleErrors: string[] = [];
+  page.on('console', (m) => m.type() === 'error' && consoleErrors.push(m.text()));
+  await page.goto('/goto-sms/?error=login_refused');
+  await expect(page.locator('#connect-msg')).toHaveText(
+    "This GoTo account isn't allowed for this app. Sign out of GoTo (or use a private window) and connect with a different account.",
+  );
+  // The code is tidied out of the address, so a reload doesn't repeat the message.
+  expect(new URL(page.url()).searchParams.has('error')).toBe(false);
+  expect(consoleErrors).toEqual([]);
+});

@@ -82,6 +82,40 @@ const sms = createGoToSms({
   `createGoToSms` throws for anything else, such as `javascript:`, `data:`, `//other-host`,
   `http:other-host` or the literal `back`.
 
+## Limiting which GoTo accounts can connect
+
+By default any GoTo account that completes the sign-in is accepted. Pass `allowLogin` to refuse
+some. It gets `{ userId, email, emails }` and must return `true` (or a promise of `true`) to allow
+the account; a throw, a rejection or any other value refuses it:
+
+```js
+const sms = createGoToSms({
+  allowLogin: ({ userId }) => userId !== 'blocked-1', // decide by user id
+});
+```
+
+- `userId` is GoTo's user id, read from the access token; `null` when the token doesn't carry one.
+- `email` is the account's address, lower-cased, and `emails` is every address GoTo gave
+  (`email` first, no repeats); `null` and `[]` when GoTo's identity lookup failed or timed out
+  (10 s). The hook is still called then.
+- **Decide by user id; email can be missing, and is usually missing at startup.** At startup the
+  stored login's access token has often expired, and then no lookup is made at all. A hook that
+  refuses whenever the email isn't the one it expects would remove a good login.
+- It runs in three places, each before anything is stored: when someone connects on the setup page
+  (a refusal shows "This GoTo account isn't allowed for this app" and stores nothing; an existing
+  login is left alone); when a `GOTO_REFRESH_TOKEN` seed is first used (a refusal stores nothing
+  and the call fails `login_expired`, or, if a login is already stored, keeps using it and logs a
+  warning); and once at startup, for the login already stored (a refusal removes it and logs a
+  warning). A stored login that can't be read (another `encryptionKey`) is kept and the hook isn't
+  called.
+- **The hook is not called on refresh.** Renewing an access token doesn't ask again, so a change
+  to the hook takes effect at the next start.
+- **The hook has no timeout, so keep it quick.** Startup waits for it when a login is stored; a
+  hook that never settles blocks startup, and with it every send and receive.
+- The user id and addresses are never written to logs at info level or above, to the status payload
+  or to the redirect. A hook that throws is logged at debug by the error's name only.
+- Without `allowLogin` there is no identity request and nothing changes.
+
 ## Create the GoTo OAuth client
 
 At [developer.goto.com](https://developer.goto.com), create an OAuth client (authorization-code
@@ -131,7 +165,8 @@ existing app move over without reconnecting. A new `GOTO_REFRESH_TOKEN` cannot r
 GoTo has already killed (for example a browser login that expired); use **Reconnect** on the setup
 page instead.
 
-Other options: `mountPath`, `backUrl`, `backLabel`, `loginUrl` (see above), `dataDir` (default `./data`), `store`, `tenant` (default `"default"`),
+Other options: `mountPath`, `backUrl`, `backLabel`, `loginUrl` (see above), `allowLogin` (see
+[Limiting which GoTo accounts can connect](#limiting-which-goto-accounts-can-connect)), `dataDir` (default `./data`), `store`, `tenant` (default `"default"`),
 `logOnly`, `replies` (`{ stop, start, help }` text), `yesIsOptIn` (default true), `pollIntervalMs`
 (default 30 s), `watchCalls` (default false) and `callPollIntervalMs` (default 120 s; see
 [Calls to your number](#calls-to-your-number)), `sendTimeoutMs` (default 10 s), `inboundPerHour` (default 10), `logRetentionDays`

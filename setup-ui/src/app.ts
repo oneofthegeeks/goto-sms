@@ -987,6 +987,12 @@ function readCallbackResult(): 'connected' | 'error' | undefined {
   loginError = error;
   if (error === 'bad_state') {
     show('connect-msg', 'bad', 'That sign-in link expired or was already used. Connect again.');
+  } else if (error === 'login_refused') {
+    show(
+      'connect-msg',
+      'bad',
+      "This GoTo account isn't allowed for this app. Sign out of GoTo (or use a private window) and connect with a different account.",
+    );
   } else if (error !== 'goto_login') {
     show('connect-msg', 'bad', 'Signing in failed (' + error + '). Try again.');
   }

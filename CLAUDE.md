@@ -21,7 +21,7 @@ npm run typecheck && npm run lint && npm test && npm run build
 
 - Unit/contract suites: `npm test` (`node:test` via `tsx --test` in `packages/node/test`; builds setup-ui first). They run against an in-process fake GoTo (`test/helpers/fake-goto.ts`); nothing touches real GoTo.
 - Browser e2e: `npm run e2e` (= `npx playwright test`) drives `examples/express-app` against the fake GoTo.
-- C1-C23 and C26-C31 (calls) map to test names in `contract/conformance.md`; keep it in sync when renaming tests.
+- C1-C23, C26-C31 (calls) and C32-C37 (login hook) map to test names in `contract/conformance.md`; keep it in sync when renaming tests.
 - e2e runs the example app twice: `:4011` plain, `:4012` with `WATCH_CALLS=1` set up from env; the fake CLI's `POST /__calls/refuse` / `/__calls/allow` make GoTo refuse the call reports.
 
 ## Deployment
@@ -37,11 +37,12 @@ Library, no Docker/Poppy. Release: bump `packages/node/package.json` version + a
 - `packages/node/src/client.ts` - `createGoToSms` facade and options
 - `packages/node/src/server/express.ts` - Express router; `handlers.ts` - framework-free `(req, res)` handlers for `contract/http.md`
 - `packages/node/src/inbound/calls.ts` - `CallWatcher` (`watchCalls`): polls GoTo's call reports, emits `on('call')`; a port of aiogotoconnect's `sms/inbound/calls.py`
+- `packages/node/src/login-gate.ts` - `LoginGate` (`allowLogin` hook: identity lookup, fail closed) + `tokenUserId`; used by `oauth.ts` in `finishConnect`, `seedFlight` and `checkStoredLogin` (startup, from `client.ts`), never on refresh
 - `packages/node/src/types.ts` - shared types (`InboundCall`), `VERSION`; `errors.ts` - error classes; `index.ts` - public exports
 - `packages/node/scripts/embed-setup.mjs` - embeds `setup-ui/dist` into the generated (gitignored) `setup-html.generated.ts`
 - `packages/node/tsup.config.ts` - build; injects `__VERSION__`
 - `setup-ui/` - the shared static setup page: `src/app.ts` (five-step stepper + manage view, plain TS), `index.html`, `styles.css`
-- `contract/` - `http.md` (endpoint spec, "Calls" section), `conformance.md` (C1-C23, C26-C31 to tests)
+- `contract/` - `http.md` (endpoint spec, "Calls" section), `conformance.md` (C1-C23, C26-C31, C32-C37 to tests)
 - `e2e/` - Playwright test; `examples/express-app/` - runnable demo
 - `.github/workflows/` - `ci.yml`, `publish.yml` (tag `v*`, `npm` environment)
 
