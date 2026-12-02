@@ -210,7 +210,7 @@ for. The hook is still called then.
 
 - **Where it runs.** Exactly three places, each before anything is stored:
   1. `GET /callback`, after GoTo's code is exchanged and before the tokens are saved. Refused: the
-     `login_refused` redirect above; nothing is written, and an existing login and its
+     `login_refused` redirect below; nothing is written, and an existing login and its
      `login_expired` flag are left alone.
   2. The `GOTO_REFRESH_TOKEN` seed exchange, before the result is committed. Refused with no
      stored login: nothing is stored and the call fails `login_expired` ("The GOTO_REFRESH_TOKEN
