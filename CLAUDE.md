@@ -1,6 +1,6 @@
 # goto-sms
 
-Live: v0.3.0 (2026-11-24) — calls to your number as events (`watchCalls`, `sms.on('call')`) and a Calls line on the setup page; requires Node 22+ (published via tag workflow + trusted publishing, provenance)
+Live: v0.4.0 (2026-12-02) — login hook (`createGoToSms({ allowLogin })`): decides which GoTo accounts may connect, before anything is stored; requires Node 22+ (published via tag workflow + trusted publishing, provenance)
 
 ## What This Is
 
